@@ -1,0 +1,75 @@
+// VeritasScan Prisma schema — sqlite, user/session/keys/scans
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String?
+  passwordHash String? // null for OAuth-only accounts
+  sessions     Session[]
+  apiKeys      ApiKey[]
+  oauthAccounts OAuthAccount[]
+  scans        Scan[]
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([token])
+}
+
+model OAuthAccount {
+  id                 String   @id @default(cuid())
+  userId             String
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider           String // "google" | "github" | "cloudflare"
+  providerAccountId  String // IdP stable subject id
+  createdAt          DateTime @default(now())
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model ApiKey {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String // "groq" | "search"
+  provider  String? // "tavily" | "serpapi"
+  encrypted String // base64 AES-256-GCM payload
+  last4     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, type])
+}
+
+model Scan {
+  id          String   @id @default(cuid())
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  anonId      String?
+  title       String
+  wordCount   Int
+  textExcerpt String // first 500 chars of the analyzed text
+  resultJson  String // full VeritasReport JSON
+  createdAt   DateTime @default(now())
+
+  @@index([userId])
+  @@index([anonId])
+}

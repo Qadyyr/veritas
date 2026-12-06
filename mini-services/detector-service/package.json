@@ -1,0 +1,7 @@
+{
+  "name": "detector-service",
+  "private": true,
+  "scripts": {
+    "dev": "python3 -u main.py"
+  }
+}
