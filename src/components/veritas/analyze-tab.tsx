@@ -90,7 +90,7 @@ export default function AnalyzeTab() {
     !scanning && (inputMode === "file" ? file !== null : words > 0);
 
   const stages = useMemo(() => {
-    const s = ["Analyzing text with Python engine..."];
+    const s = ["Analyzing text with the similarity engine..."];
     if (signedIn && useWebScan) s.push("Searching the web for matching sources...");
     if (signedIn && useLlmReview) s.push("LLM forensic review...");
     return s;
@@ -419,7 +419,7 @@ export default function AnalyzeTab() {
               <span className="text-muted-foreground text-sm font-normal">(sign-in)</span>
             </CardTitle>
             <CardDescription>
-              Optional extras that run on top of the free Python engine.
+              Optional extras that run on top of the free detection engine.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -464,7 +464,7 @@ export default function AnalyzeTab() {
                 <AlertDescription>
                   <p>
                     Create a free account and add your own Groq + Tavily API keys to unlock
-                    web-wide plagiarism and LLM forensic review. The free Python engine below
+                    web-wide plagiarism and LLM forensic review. The free engine below
                     always works without an account.
                   </p>
                   <Button
@@ -515,7 +515,7 @@ export default function AnalyzeTab() {
               <Loader2 className="text-muted-foreground size-8 animate-spin" aria-hidden="true" />
               <p className="text-sm font-medium">{stages[stageIndex]}</p>
               <p className="text-muted-foreground max-w-xs text-xs">
-                The Python engine is profiling your document. Keep this tab open.
+                The engine is profiling your document. Keep this tab open.
               </p>
             </CardContent>
           </Card>
@@ -639,7 +639,7 @@ function ResultsEmpty() {
               Plagiarism engine
             </p>
             <p className="text-muted-foreground mt-1 text-xs">
-              A free Python engine compares your text with the corpus library and reports
+              A free engine compares your text with the corpus library and reports
               similarity, matched sources and passages.
             </p>
           </div>

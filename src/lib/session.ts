@@ -6,6 +6,9 @@ import { decryptSecret, maskKey } from "@/lib/crypto";
 export const SESSION_COOKIE = "vs_session";
 export const ANON_COOKIE = "vs_anon";
 
+// Secure cookies on production HTTPS hosts (e.g. Vercel); plain HTTP locally.
+const COOKIE_SECURE = process.env.NODE_ENV === "production";
+
 const SESSION_TTL_DAYS = 30;
 const ANON_TTL_DAYS = 90;
 const SESSION_MAX_AGE = SESSION_TTL_DAYS * 24 * 60 * 60; // seconds
@@ -61,7 +64,7 @@ export async function setSessionCookie(token: string): Promise<void> {
     sameSite: "lax",
     path: "/",
     maxAge: SESSION_MAX_AGE,
-    secure: false, // flip to true when serving over HTTPS
+    secure: COOKIE_SECURE,
   });
 }
 
@@ -75,7 +78,7 @@ export async function clearSessionCookie(): Promise<void> {
     sameSite: "lax",
     path: "/",
     maxAge: 0,
-    secure: false,
+    secure: COOKIE_SECURE,
   });
 }
 
@@ -101,7 +104,7 @@ export async function setAnonCookie(anonId: string): Promise<void> {
     sameSite: "lax",
     path: "/",
     maxAge: ANON_TTL_DAYS * 24 * 60 * 60,
-    secure: false,
+    secure: COOKIE_SECURE,
   });
 }
 
@@ -126,7 +129,7 @@ export function sessionCookieOptions(maxAge: number) {
     sameSite: "lax" as const,
     path: "/",
     maxAge,
-    secure: false,
+    secure: COOKIE_SECURE,
   };
 }
 

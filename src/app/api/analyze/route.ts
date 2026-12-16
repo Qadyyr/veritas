@@ -12,6 +12,8 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Serverless platforms (e.g. Vercel) read this to allow the full pipeline.
+export const maxDuration = 60;
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10MB
 const MAX_TEXT_CHARS = 500_000;
@@ -58,7 +60,7 @@ async function parseRequest(req: Request): Promise<AnalyzeFlags> {
       if (isPdf) {
         // Surface extraction failures (scanned PDF, encrypted, empty) as 400s.
         try {
-          text = extractPdfText(buffer);
+          text = await extractPdfText(buffer);
         } catch (e) {
           throw new AnalyzeError(
             e instanceof Error ? e.message : "PDF text extraction failed."

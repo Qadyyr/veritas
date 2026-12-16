@@ -1,23 +1,29 @@
 import crypto from "crypto";
-import fs from "fs";
-import os from "os";
-import path from "path";
-import { execFileSync } from "child_process";
+import { unzipSync } from "fflate";
 import { db } from "@/lib/db";
+import {
+  runAiDetection,
+  runPlagiarismDetection,
+  type HeuristicAiResponse,
+  type PlagiarismResponse,
+} from "@/lib/detector";
 import type { SessionUser } from "@/lib/session";
 import type { VeritasReport } from "@/lib/veritas-types";
 
 /**
  * VeritasScan server-side orchestration:
- *  - detector microservice calls (heuristic AI + plagiarism)
- *  - PDF text extraction via pdftotext
+ *  - in-process detection engine (heuristic AI + plagiarism)
+ *  - PDF/DOCX text extraction (serverless-safe: unpdf + fflate)
  *  - LLM AI review (Groq BYOK or built-in fallback provider)
  *  - Web plagiarism scan (Tavily / SerpAPI BYOK or built-in fallback search)
  *  - Full pipeline assembly into a VeritasReport
  */
 
-const DETECTOR_BASE = process.env.DETECTOR_URL ?? "http://localhost:3020";
-const DETECTOR_TIMEOUT_MS = 120_000;
+/**
+ * The built-in fallback provider ships with the development sandbox runtime
+ * only. On other hosts (e.g. Vercel) forensic stages require BYOK keys.
+ */
+const BUILTIN_PROVIDER_AVAILABLE = !process.env.VERCEL;
 
 // ---------------------------------------------------------------------------
 // Shared shapes
@@ -42,36 +48,6 @@ export interface WebScanResult {
   pagesFetched: number;
 }
 
-interface HeuristicAiResponse {
-  score: number;
-  verdict: string;
-  confidence: "low" | "medium" | "high";
-  features: Record<string, unknown>;
-  signals: string[];
-}
-
-interface PlagiarismSource {
-  id: string;
-  title: string;
-  url: string | null;
-  similarity: number;
-  matchedSentences: number;
-}
-
-interface PlagiarismSegment {
-  text: string;
-  sourceTitle: string;
-  similarity: number;
-}
-
-interface PlagiarismResponse {
-  similarityIndex: number;
-  totalTokenCount: number;
-  matchedTokenCount: number;
-  sources: PlagiarismSource[];
-  matchedSegments: PlagiarismSegment[];
-}
-
 export interface UserKeys {
   groqKey: string | null;
   searchKey: string | null;
@@ -87,121 +63,104 @@ export interface OrchestrateInput {
 }
 
 // ---------------------------------------------------------------------------
-// Detector microservice
+// Detection engine (in-process)
 // ---------------------------------------------------------------------------
 
-/** Heuristic AI-writing detection via the Python microservice. Throws on failure. */
-export async function runHeuristicAi(text: string): Promise<HeuristicAiResponse> {
-  const res = await fetch(`${DETECTOR_BASE}/detect/ai`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
-    signal: AbortSignal.timeout(DETECTOR_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`AI detector failed (${res.status}): ${body.slice(0, 300)}`);
-  }
-  return (await res.json()) as HeuristicAiResponse;
+/** Heuristic AI-writing detection via the built-in detection engine. */
+export function runHeuristicAi(text: string): HeuristicAiResponse {
+  return runAiDetection(text);
 }
 
-/** Plagiarism detection via the Python microservice. Throws on failure. */
-export async function runPlagiarism(
+/** Plagiarism detection against the corpus + optional web documents. */
+export function runPlagiarism(
   text: string,
   extraDocs?: ExtraDoc[]
 ): Promise<PlagiarismResponse> {
-  const res = await fetch(`${DETECTOR_BASE}/detect/plagiarism`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      text,
-      corpusOnly: !extraDocs?.length,
-      extraDocs: extraDocs ?? [],
-    }),
-    signal: AbortSignal.timeout(DETECTOR_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`Plagiarism detector failed (${res.status}): ${body.slice(0, 300)}`);
-  }
-  return (await res.json()) as PlagiarismResponse;
+  return runPlagiarismDetection(text, extraDocs);
 }
 
 // ---------------------------------------------------------------------------
-// PDF extraction
+// PDF extraction (unpdf - pdf.js compiled for serverless runtimes)
 // ---------------------------------------------------------------------------
 
-/** Extract text from a PDF buffer using the pdftotext binary. Throws if < 20 words. */
-export function extractPdfText(buffer: Buffer): string {
-  if (!fs.existsSync("/usr/bin/pdftotext")) {
-    throw new Error("PDF support unavailable: pdftotext binary not found at /usr/bin/pdftotext");
-  }
-  const tmpPath = path.join(os.tmpdir(), `vs-upload-${crypto.randomBytes(8).toString("hex")}.pdf`);
+/** Extract text from a PDF buffer. Throws if fewer than 20 words were found. */
+export async function extractPdfText(buffer: Buffer): Promise<string> {
+  let raw: string;
   try {
-    fs.writeFileSync(tmpPath, buffer);
-    // Preferred args per contract; some poppler builds reject `-quiet`, so retry without it.
-    let stdout: string;
-    try {
-      stdout = execFileSync(
-        "/usr/bin/pdftotext",
-        ["-enc", "UTF-8", "-quiet", tmpPath, "-"],
-        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000 }
-      );
-    } catch {
-      stdout = execFileSync("/usr/bin/pdftotext", ["-enc", "UTF-8", tmpPath, "-"], {
-        encoding: "utf8",
-        maxBuffer: 64 * 1024 * 1024,
-        timeout: 60_000,
-      });
-    }
-    const text = stdout.replace(/\f/g, "\n").trim();
-    if (countWords(text) < 20) {
-      throw new Error(
-        "Could not extract enough text from the PDF (fewer than 20 words). Is it a scanned/image PDF?"
-      );
-    }
-    return text;
-  } finally {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // temp file already gone — ignore
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// DOCX extraction
-// ---------------------------------------------------------------------------
-
-/** Extract text from a .docx (Office Open XML) buffer via the Python helper. Throws if < 20 words. */
-export function extractDocxText(buffer: Buffer): string {
-  if (!fs.existsSync("/usr/bin/python3")) {
-    throw new Error("DOCX support unavailable: python3 binary not found");
-  }
-  const scriptPath = path.join(process.cwd(), "scripts", "docx_text.py");
-  if (!fs.existsSync(scriptPath)) {
-    throw new Error("DOCX support unavailable: helper script scripts/docx_text.py not found");
-  }
-  const tmpPath = path.join(os.tmpdir(), `vs-upload-${crypto.randomBytes(8).toString("hex")}.docx`);
-  try {
-    fs.writeFileSync(tmpPath, buffer);
-    const stdout = execFileSync("/usr/bin/python3", [scriptPath, tmpPath], {
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 60_000,
-    });
-    return stdout.trim();
+    const { extractText, getDocumentProxy } = await import("unpdf");
+    const pdf = await getDocumentProxy(new Uint8Array(buffer));
+    const result = await extractText(pdf, { mergePages: true });
+    raw = (Array.isArray(result.text) ? result.text.join("\n\n") : result.text) ?? "";
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    throw new Error(`DOCX text extraction failed: ${msg.slice(0, 200)}`);
-  } finally {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // temp file already gone — ignore
-    }
+    throw new Error(`Could not read the PDF: ${msg.slice(0, 200)}`);
   }
+  const text = raw.replace(/\f/g, "\n").trim();
+  if (countWords(text) < 20) {
+    throw new Error(
+      "Could not extract enough text from the PDF (fewer than 20 words). Is it a scanned/image PDF?"
+    );
+  }
+  return text;
+}
+
+// ---------------------------------------------------------------------------
+// DOCX extraction (Office Open XML - reads word/document.xml from the zip)
+// ---------------------------------------------------------------------------
+
+const XML_ENTITY_RE = /&#x([0-9a-fA-F]+);|&#(\d+);|&lt;|&gt;|&quot;|&apos;|&amp;/g;
+
+function decodeXmlEntities(s: string): string {
+  return s.replace(XML_ENTITY_RE, (match, hex, dec) => {
+    if (hex) return String.fromCodePoint(parseInt(hex, 16));
+    if (dec) return String.fromCodePoint(parseInt(dec, 10));
+    switch (match) {
+      case "&lt;": return "<";
+      case "&gt;": return ">";
+      case "&quot;": return '"';
+      case "&apos;": return "'";
+      default: return "&";
+    }
+  });
+}
+
+/** Extract text from a .docx buffer. Paragraphs are joined with blank lines. Throws if < 20 words. */
+export function extractDocxText(buffer: Buffer): string {
+  const XML_FILE = "word/document.xml";
+  let xml: string;
+  try {
+    const entries = unzipSync(new Uint8Array(buffer), {
+      filter: (file) => file.name === XML_FILE,
+    });
+    const data = entries[XML_FILE];
+    if (!data) throw new Error("not a valid .docx (missing word/document.xml)");
+    xml = new TextDecoder("utf-8").decode(data);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error(`Could not read the DOCX: ${msg.slice(0, 200)}`);
+  }
+
+  // Iterate every paragraph (covers body text and table cells).
+  const paragraphs: string[] = [];
+  const paraRe = /<w:p(?:\s[^>]*)?>([\s\S]*?)<\/w:p\s*>/g;
+  let paraMatch: RegExpExecArray | null;
+  while ((paraMatch = paraRe.exec(xml)) !== null) {
+    const body = paraMatch[1];
+    const textRe = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t\s*>/g;
+    let para = "";
+    let textMatch: RegExpExecArray | null;
+    while ((textMatch = textRe.exec(body)) !== null) {
+      para += decodeXmlEntities(textMatch[1]);
+    }
+    para = para.trim();
+    if (para) paragraphs.push(para);
+  }
+
+  const text = paragraphs.join("\n\n");
+  if (countWords(text) < 20) {
+    throw new Error("Could not extract enough text from the DOCX (fewer than 20 words).");
+  }
+  return text;
 }
 
 // ---------------------------------------------------------------------------
@@ -421,7 +380,7 @@ export async function runLlmReview(
             { role: "user", content: excerpt },
           ],
         }),
-        signal: AbortSignal.timeout(90_000),
+        signal: AbortSignal.timeout(45_000),
       });
       if (!res.ok) {
         const body = await res.text().catch(() => "");
@@ -429,7 +388,7 @@ export async function runLlmReview(
       }
       const data = (await res.json()) as ChatCompletionLike;
       reply = data.choices?.[0]?.message?.content ?? "";
-    } else {
+    } else if (BUILTIN_PROVIDER_AVAILABLE) {
       const ZAI = (await import("z-ai-web-dev-sdk")).default;
       const zai = await ZAI.create();
       const completion = (await zai.chat.completions.create({
@@ -441,6 +400,10 @@ export async function runLlmReview(
         temperature: 0.1,
       })) as unknown as ChatCompletionLike;
       reply = completion.choices?.[0]?.message?.content ?? "";
+    } else {
+      throw new Error(
+        "no Groq API key saved and the built-in LLM provider is unavailable on this deployment"
+      );
     }
     if (!reply.trim()) throw new Error("LLM returned an empty response");
     const review = parseLlmReply(reply);
@@ -504,7 +467,7 @@ async function fetchSerpapiPage(url: string): Promise<string | null> {
   try {
     const res = await fetch(url, {
       headers: { "User-Agent": "Mozilla/5.0 (compatible; VeritasScan/1.0)" },
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
     const html = await res.text();
@@ -527,6 +490,21 @@ export async function runWebScan(
   const queries = pickSearchSentences(text).map(searchQueryFor);
   if (!queries.length) return { extraDocs: [], pagesFetched: 0 };
 
+  // Resolve the search mode up front; on hosts without the built-in fallback
+  // (e.g. Vercel) a saved provider key is required.
+  const mode:
+    | { kind: "tavily"; key: string }
+    | { kind: "serpapi"; key: string }
+    | { kind: "builtin" }
+    | { kind: "none" } = searchKey
+    ? searchProvider === "serpapi"
+      ? { kind: "serpapi", key: searchKey }
+      : { kind: "tavily", key: searchKey }
+    : BUILTIN_PROVIDER_AVAILABLE
+      ? { kind: "builtin" }
+      : { kind: "none" };
+  if (mode.kind === "none") return { extraDocs: [], pagesFetched: 0 };
+
   const pages: ExtraDoc[] = [];
   const seenUrls = new Set<string>();
   let zai: Awaited<ReturnType<(typeof import("z-ai-web-dev-sdk"))["default"]["create"]>> | null = null;
@@ -543,17 +521,17 @@ export async function runWebScan(
   for (const query of queries) {
     if (pages.length >= MAX_WEB_PAGES) break;
     try {
-      if (searchKey && searchProvider === "tavily") {
+      if (mode.kind === "tavily") {
         const res = await fetch("https://api.tavily.com/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            api_key: searchKey,
+            api_key: mode.key,
             query,
             max_results: 4,
             include_raw_content: true,
           }),
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(15_000),
         });
         if (!res.ok) throw new Error(`Tavily error ${res.status}`);
         const data = (await res.json()) as { results?: WebSearchHit[] };
@@ -563,11 +541,11 @@ export async function runWebScan(
           const raw = hit.raw_content ?? hit.content ?? "";
           addPage(hit.title ?? hit.url, hit.url, raw);
         }
-      } else if (searchKey && searchProvider === "serpapi") {
+      } else if (mode.kind === "serpapi") {
         const apiUrl =
-          `https://serpapi.com/search.json?api_key=${encodeURIComponent(searchKey)}` +
+          `https://serpapi.com/search.json?api_key=${encodeURIComponent(mode.key)}` +
           `&q=${encodeURIComponent(query)}&num=4`;
-        const res = await fetch(apiUrl, { signal: AbortSignal.timeout(30_000) });
+        const res = await fetch(apiUrl, { signal: AbortSignal.timeout(15_000) });
         if (!res.ok) throw new Error(`SerpAPI error ${res.status}`);
         const data = (await res.json()) as {
           organic_results?: { title?: string; link?: string; snippet?: string }[];
@@ -580,7 +558,7 @@ export async function runWebScan(
           addPage(hit.title ?? hit.link, hit.link, pageText);
         }
       } else {
-        // Built-in fallback provider: web_search + page_reader.
+        // Built-in fallback provider: web_search + page_reader (sandbox only).
         if (!zai) {
           const ZAI = (await import("z-ai-web-dev-sdk")).default;
           zai = await ZAI.create();
@@ -675,9 +653,11 @@ export async function orchestrateScan(input: OrchestrateInput): Promise<VeritasR
   const keys = await loadUserKeys(user?.id ?? null);
 
   // Phase A — independent stages in parallel.
-  const heuristicPromise = runHeuristicAi(text).catch((e) => {
-    throw new Error(`AI detection stage failed: ${e instanceof Error ? e.message : e}`);
-  });
+  const heuristicPromise = Promise.resolve()
+    .then(() => runHeuristicAi(text))
+    .catch((e) => {
+      throw new Error(`AI detection stage failed: ${e instanceof Error ? e.message : e}`);
+    });
 
   const webScanPromise: Promise<WebScanResult | null> = useWebScan
     ? runWebScan(text, keys.searchKey, keys.searchProvider)
@@ -709,26 +689,29 @@ export async function orchestrateScan(input: OrchestrateInput): Promise<VeritasR
       }
     } else {
       warnings.push(
-        "llm_provider_error: the LLM AI Review could not be completed and was skipped."
+        !keys.groqKey && !BUILTIN_PROVIDER_AVAILABLE
+          ? "llm_provider_unavailable: no Groq API key saved and the built-in LLM provider is not available on this deployment - add a Groq key in Settings to enable the LLM AI Review."
+          : "llm_provider_error: the LLM AI Review could not be completed and was skipped."
       );
     }
   }
 
   let searchProvider: "tavily" | "builtin" | null = null;
   if (useWebScan && webScan) {
-    searchProvider = keys.searchKey
-      ? keys.searchProvider === "serpapi"
-        ? "tavily" // report schema only distinguishes user-key vs builtin providers
-        : "tavily"
-      : "builtin";
-    if (!keys.searchKey) {
+    if (keys.searchKey) {
+      // Report schema only distinguishes user-key vs builtin providers.
+      searchProvider = "tavily";
+    } else if (BUILTIN_PROVIDER_AVAILABLE) {
+      searchProvider = "builtin";
       warnings.push(
         "search_builtin_provider: no web-search API key saved — the Web Plagiarism Scan ran on the built-in fallback provider."
       );
     }
     if (webScan.pagesFetched === 0) {
       warnings.push(
-        "search_provider_error: the web scan found no usable pages; plagiarism was checked against the built-in corpus only."
+        !keys.searchKey && !BUILTIN_PROVIDER_AVAILABLE
+          ? "search_provider_unavailable: no web-search API key saved and the built-in search provider is not available on this deployment - add a Tavily or SerpAPI key in Settings to enable the Web Plagiarism Scan."
+          : "search_provider_error: the web scan found no usable pages; plagiarism was checked against the built-in corpus only."
       );
     }
   }

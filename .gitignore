@@ -45,10 +45,6 @@ db/*.sqlite
 # user uploads (may contain private student documents)
 /upload/
 
-# python
-__pycache__/
-*.pyc
-
 # misc artifacts
 /tool-results/
 *.pid

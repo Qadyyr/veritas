@@ -35,6 +35,15 @@ function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
 
+/** Detect a read-only filesystem (serverless hosts like Vercel). */
+function isReadOnlyFsError(e: unknown): boolean {
+  const code = (e as { code?: string } | null)?.code;
+  return code === "EROFS" || code === "EACCES" || code === "EPERM";
+}
+const READONLY_MESSAGE =
+  "Corpus editing needs a persistent filesystem, which is not available on this deployment. " +
+  "The built-in corpus still powers plagiarism screening; self-host the app to edit the corpus.";
+
 /** GET /api/corpus — corpus docs with word counts (no full text). */
 export async function GET() {
   try {
@@ -85,7 +94,14 @@ export async function POST(req: Request) {
       url,
       text,
     });
-    await writeCorpus(docs);
+    try {
+      await writeCorpus(docs);
+    } catch (e) {
+      if (isReadOnlyFsError(e)) {
+        return NextResponse.json({ error: READONLY_MESSAGE }, { status: 500 });
+      }
+      throw e;
+    }
 
     return NextResponse.json({ ok: true });
   } catch (e) {
@@ -108,7 +124,14 @@ export async function DELETE(req: Request) {
     if (next.length === docs.length) {
       return NextResponse.json({ error: "Document not found." }, { status: 404 });
     }
-    await writeCorpus(next);
+    try {
+      await writeCorpus(next);
+    } catch (e) {
+      if (isReadOnlyFsError(e)) {
+        return NextResponse.json({ error: READONLY_MESSAGE }, { status: 500 });
+      }
+      throw e;
+    }
 
     return NextResponse.json({ ok: true });
   } catch (e) {

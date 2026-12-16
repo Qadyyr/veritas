@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "VeritasScan — Plagiarism & AI Detector",
   description:
-    "Free Python-powered plagiarism checker and AI-writing detector. Bring your own Groq and Tavily API keys to unlock web-wide search and LLM forensic review.",
+    "Free plagiarism checker and AI-writing detector with an in-process TF-IDF similarity engine. Bring your own Groq and Tavily API keys to unlock web-wide search and LLM forensic review.",
 };
 
 const themeInitScript = `

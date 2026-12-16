@@ -100,7 +100,7 @@ export default function Page() {
             Plagiarism &amp; <span className="text-gradient">AI detection</span>
           </p>
           <p className="text-muted-foreground mx-auto mt-4 max-w-2xl text-pretty sm:text-lg">
-            A free Python engine checks similarity against your corpus and profiles
+            A free built-in engine checks similarity against your corpus and profiles
             AI-writing signals. Sign in to unlock web-wide search and LLM forensic review
             with your own keys.
           </p>
@@ -161,7 +161,7 @@ export default function Page() {
             <span className="font-semibold tracking-tight">VeritasScan</span>
           </p>
           <p className="text-muted-foreground text-center text-xs sm:text-right">
-            Free Python scan engine for everyone — sign in to unlock Web + LLM forensic
+            Free scan engine for everyone — sign in to unlock Web + LLM forensic
             scans.
             <span className="block sm:inline"> For educational use.</span>
           </p>

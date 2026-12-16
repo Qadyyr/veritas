@@ -130,7 +130,7 @@ export default function CorpusTab() {
       <CardHeader>
         <CardTitle>Corpus library</CardTitle>
         <CardDescription>
-          Reference documents the free Python plagiarism engine checks against. Longer, more
+          Reference documents the free plagiarism engine checks against. Longer, more
           diverse corpora mean sharper matches.
         </CardDescription>
         <CardAction>
