@@ -12,8 +12,8 @@ import type { VeritasReport } from "@/lib/veritas-types";
 
 /**
  * VeritasScan server-side orchestration:
- *  - in-process detection engine (heuristic AI + plagiarism)
- *  - PDF/DOCX text extraction (serverless-safe: unpdf + fflate)
+ *  - detector microservice calls (heuristic AI + plagiarism)
+ *  - PDF/DOCX text extraction (pure JS: unpdf + fflate, no system binaries)
  *  - LLM AI review (Groq BYOK or built-in fallback provider)
  *  - Web plagiarism scan (Tavily / SerpAPI BYOK or built-in fallback search)
  *  - Full pipeline assembly into a VeritasReport
@@ -64,11 +64,11 @@ export interface OrchestrateInput {
 }
 
 // ---------------------------------------------------------------------------
-// Detection engine (in-process)
+// Detection engine (Python microservice, see mini-services/detector-service)
 // ---------------------------------------------------------------------------
 
-/** Heuristic AI-writing detection via the built-in detection engine. */
-export function runHeuristicAi(text: string): HeuristicAiResponse {
+/** Heuristic AI-writing detection via the detector microservice. */
+export async function runHeuristicAi(text: string): Promise<HeuristicAiResponse> {
   return runAiDetection(text);
 }
 

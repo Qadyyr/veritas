@@ -19,7 +19,7 @@ The code is complete and runs locally, so clone it, use it, fork it, or learn fr
 ## Features
 
 **Two-layer AI detection**
-- Layer 1 - statistical heuristics (TypeScript engine): sentence burstiness, vocabulary richness (TTR), function-word ratio, repeated phrase rate, punctuation density, transition-word usage, paragraph-length variance.
+- Layer 1 - statistical heuristics (Python engine): sentence burstiness, vocabulary richness (TTR), function-word ratio, repeated phrase rate, punctuation density, transition-word usage, paragraph-length variance.
 - Layer 2 - LLM forensic review: reads the actual text and returns a score backed by quoted evidence passages.
 - Weighted verdict: `final = 0.6 x heuristic + 0.4 x LLM`, plus a low-confidence flag when the layers disagree.
 
@@ -40,7 +40,7 @@ The code is complete and runs locally, so clone it, use it, fork it, or learn fr
 
 ## Getting started
 
-Prerequisites: Bun (or Node 20+). No Python, no system binaries — PDF and DOCX text extraction run in-process via `unpdf` and `fflate`.
+Prerequisites: Bun (or Node 20+) and Python 3.10+. PDF and DOCX text extraction run in-process via `unpdf` and `fflate` — no system binaries needed.
 
 ```bash
 # 1. Clone and install
@@ -54,11 +54,25 @@ cp .env.example .env
 # 3. Create the SQLite database
 bun run db:push
 
-# 4. Start the app
+# 4. Set up the detection engine (one-time)
+cd mini-services/detector-service
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt    # Windows: .venv\Scripts\pip install -r requirements.txt
+cd ../..
+```
+
+Then run the two services:
+
+```bash
+# terminal 1 — detection engine (FastAPI, port 3020)
+cd mini-services/detector-service
+.venv/bin/python main.py                     # Windows: .venv\Scripts\python main.py
+
+# terminal 2 — web app (port 3000)
 bun run dev               # serves http://localhost:3000
 ```
 
-That is the whole setup — one process, one port, no sidecar services. Open `http://localhost:3000` and analyze your first document.
+That is the whole setup: two processes, two ports (3020 engine, 3000 app). Open `http://localhost:3000` and analyze your first document. If the web app reports the engine is unreachable, terminal 1 is not running.
 
 ### Works without any API keys
 
@@ -81,11 +95,12 @@ A built-in fallback LLM/search provider exists only in the original development 
 
 | Component | Tech |
 |---|---|
-| Web app, API, detection engine | Next.js 16 (App Router), TypeScript, Tailwind 4, shadcn/ui |
-| Database | SQLite via Prisma (local file, or hosted Turso on serverless) |
+| Web app + API | Next.js 16 (App Router), TypeScript, Tailwind 4, shadcn/ui |
+| Detection engine | Python microservice — FastAPI, scikit-learn, NumPy |
+| Database | SQLite via Prisma (local file, or hosted Turso) |
 
 ```
-Browser -> Next.js API routes -> in-process detection engine (plagiarism + AI heuristics)
+Browser -> Next.js API routes -> detector microservice (plagiarism + AI heuristics, port 3020)
                              -> LLM provider (Groq BYOK)
                              -> Search provider (Tavily/SerpAPI BYOK)
 ```
@@ -107,32 +122,27 @@ Browser -> Next.js API routes -> in-process detection engine (plagiarism + AI he
 | Variable | Required | Purpose |
 |---|---|---|
 | `DATABASE_URL` | Yes | SQLite file path, e.g. `file:../db/custom.db` (relative paths resolve against `prisma/schema.prisma`) |
+| `DETECTOR_URL` | Optional | Base URL of the detector microservice (default `http://localhost:3020`) |
 | `API_KEY_SECRET` | Recommended | AES-256-GCM key for encrypting stored provider keys. Generate with `openssl rand -base64 32`. Falls back to a development value if unset — set a real one if you keep user data. |
-| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Optional | Hosted SQLite (Turso) for serverless deployments; overrides `DATABASE_URL` when set. Apply the schema with `bun run db:turso`. |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Optional | Hosted SQLite (Turso); overrides `DATABASE_URL` when set. Apply the schema with `bun run db:turso`. |
 | `GOOGLE_CLIENT_ID/SECRET`, `GITHUB_CLIENT_ID/SECRET`, `CLOUDFLARE_*` | Optional | OAuth sign-in. Redirect callback for every provider: `<your-origin>/api/auth/oauth/<provider>/callback`. |
 
 ## Production build
 
 ```bash
 bun run build:standalone
-bun run start             # serves on port 3000
+bun run start             # web app on port 3000
+# the detection engine runs the same as in development (.venv/bin/python main.py)
 ```
 
-## Deploying to serverless (optional)
+## Hosting notes
 
-The app is a standard Next.js project and deploys as-is (framework preset: Next.js, root directory: repository root). Serverless hosts have an ephemeral filesystem, so SQLite files do not persist — point the app at a hosted SQLite database instead:
-
-```bash
-turso db create veritasscan
-turso db tokens create veritasscan    # save this token
-
-# apply the schema to the hosted database (idempotent)
-TURSO_DATABASE_URL=libsql://veritasscan-<your-org>.turso.io \
-TURSO_AUTH_TOKEN=<token> \
-bun run db:turso
-```
-
-Then set `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, and `API_KEY_SECRET` as environment variables on your host. Remember that on serverless hosts the LLM review and web scan require BYOK keys (see above).
+The detection engine is a long-running Python process, so the stack targets
+hosts with a persistent disk (VPS, home server, PaaS containers) rather than
+serverless platforms — run both services and keep the SQLite file on
+persistent storage. If you prefer a managed database, point `DATABASE_URL`
+at a hosted SQLite instance such as Turso (schema: `bun run db:turso`) and
+remember that the LLM review and web scan require BYOK keys (see above).
 
 ## Report schema (abridged)
 

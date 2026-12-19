@@ -1,0 +1,7 @@
+{
+  "name": "detector-service",
+  "private": true,
+  "scripts": {
+    "dev": "[ -x .venv/bin/python ] && .venv/bin/python -u main.py || python3 -u main.py"
+  }
+}

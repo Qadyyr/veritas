@@ -42,6 +42,11 @@ db/*.db
 db/*.db-journal
 db/*.sqlite
 
+# python detector service (venv + caches)
+mini-services/detector-service/.venv/
+__pycache__/
+*.pyc
+
 # user uploads (may contain private student documents)
 /upload/
 
