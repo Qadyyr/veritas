@@ -12,8 +12,6 @@ An honest note from the author:
 >
 > Will meet you if I ever build something bigger in the near future.
 
-— mega SWARM
-
 The code is complete and runs locally, so clone it, use it, fork it, or learn from it. Everything below still works.
 
 ---
