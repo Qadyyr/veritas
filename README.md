@@ -1,17 +1,33 @@
 # VeritasScan
 
-Self-hostable AI-writing detection and plagiarism screening platform, built for academic integrity workflows. Combines a local TF-IDF/n-gram similarity engine with a two-layer AI-writing detector and an evidence-first report viewer, so every verdict can be defended with quoted evidence instead of a bare percentage.
+Self-hostable plagiarism screening and AI-writing detection with an evidence-first report viewer — every verdict comes with quoted evidence you can verify, not just a bare percentage.
+
+---
+
+## Project status: shelved
+
+An honest note from the author:
+
+> After seeing GPT Astra 6.3 in the market, I have changed my plans and moved on to building something else. This project no longer motivates me to work on it, so I'm skipping it for now — there are bigger things in the tech world that I want to chase. With GPT's Astra 6.3 superpowers around, this started to feel like yet another calculator project.
+>
+> Will meet you if I ever build something bigger in the near future.
+
+— mega SWARM
+
+The code is complete and runs locally, so clone it, use it, fork it, or learn from it. Everything below still works.
+
+---
 
 ## Features
 
 **Two-layer AI detection**
-- Layer 1 - Statistical heuristics (TypeScript engine): sentence burstiness, vocabulary richness (TTR), function-word ratio, repeated phrase rate, punctuation density, transition-word usage, paragraph-length variance.
-- Layer 2 - LLM forensic review: reads the actual text and returns a score with quoted evidence passages.
-- Weighted verdict: `final = 0.6 x heuristic + 0.4 x LLM`, plus a low-confidence flag.
+- Layer 1 - statistical heuristics (TypeScript engine): sentence burstiness, vocabulary richness (TTR), function-word ratio, repeated phrase rate, punctuation density, transition-word usage, paragraph-length variance.
+- Layer 2 - LLM forensic review: reads the actual text and returns a score backed by quoted evidence passages.
+- Weighted verdict: `final = 0.6 x heuristic + 0.4 x LLM`, plus a low-confidence flag when the layers disagree.
 
 **Plagiarism screening**
-- TF-IDF + character n-gram shingle matching against a local corpus library.
-- Optional web scan: retrieves live pages and adds them as comparison sources.
+- TF-IDF (word 1-2 grams, sublinear TF, smoothed IDF) blended 50/50 with character 5-gram Jaccard similarity, matched at sentence level.
+- Compare against a local corpus library, and optionally against live web pages.
 - Per-source similarity, matched token counts, and matched segment highlights.
 
 **Evidence-first reports**
@@ -21,46 +37,60 @@ Self-hostable AI-writing detection and plagiarism screening platform, built for 
 **Platform**
 - File ingestion: PDF, DOCX, TXT, or pasted text (10 MB limit).
 - Anonymous free tier (local engine) and authenticated tier (web scan + LLM review).
-- BYOK: bring your own Groq API key (LLM review) and Tavily/SerpAPI key (web scan); keys are AES-encrypted at rest.
-- Scan history with persisted full reports.
-- Corpus management UI.
-
-## Architecture
-
-| Component | Tech |
-|---|---|
-| Web app + API + detection engine | Next.js 16 (App Router), TypeScript, Tailwind 4, shadcn/ui, Prisma |
-| Database | SQLite locally; hosted SQLite (Turso) on serverless hosts |
-
-```
-Browser -> Next.js API routes -> in-process detection engine (plagiarism + AI heuristics)
-                             -> LLM provider (Groq BYOK)
-                             -> Search provider (Tavily/SerpAPI BYOK)
-```
-
-Everything runs in a single service on one port - there is no secondary
-detector process - which is what makes serverless deployment (Vercel) possible.
+- BYOK: bring your own Groq API key (LLM review) and Tavily/SerpAPI key (web scan); keys are AES-256-GCM encrypted at rest.
+- Scan history with persisted full reports, corpus management UI.
 
 ## Getting started
 
-Prerequisites: Bun (or Node 20+). No Python, no system binaries - PDF and
-DOCX extraction are handled by `unpdf` and `fflate` in-process.
+Prerequisites: Bun (or Node 20+). No Python, no system binaries — PDF and DOCX text extraction run in-process via `unpdf` and `fflate`.
 
 ```bash
-# 1. Install dependencies
+# 1. Clone and install
+git clone https://github.com/Qadyyr/veritas.git veritasscan
+cd veritasscan
 bun install
 
 # 2. Configure environment
-cp .env.example .env      # sets DATABASE_URL to file:./db/custom.db
+cp .env.example .env
 
-# 3. Create the database schema
+# 3. Create the SQLite database
 bun run db:push
 
 # 4. Start the app
 bun run dev               # serves http://localhost:3000
 ```
 
-Open `http://localhost:3000`, register an account (optional - anonymous scans use the local engine), and optionally save your Groq / Tavily / SerpAPI keys in Settings to unlock the LLM review and web scan on your own providers.
+That is the whole setup — one process, one port, no sidecar services. Open `http://localhost:3000` and analyze your first document.
+
+### Works without any API keys
+
+- Heuristic AI-writing detection (layer 1)
+- Plagiarism screening against the bundled corpus (`db/corpus.json`)
+- Scan history, corpus manager, accounts
+
+### Unlock more with your own keys (BYOK)
+
+Save keys in Settings (encrypted at rest; only masked values ever leave the server):
+
+| Key | Unlocks |
+|---|---|
+| Groq | LLM forensic AI review (layer 2) |
+| Tavily or SerpAPI | Web plagiarism scan against live pages |
+
+A built-in fallback LLM/search provider exists only in the original development environment; on your own machine or server those two features require BYOK keys. Reports show a clear warning when a key is missing.
+
+## Architecture
+
+| Component | Tech |
+|---|---|
+| Web app, API, detection engine | Next.js 16 (App Router), TypeScript, Tailwind 4, shadcn/ui |
+| Database | SQLite via Prisma (local file, or hosted Turso on serverless) |
+
+```
+Browser -> Next.js API routes -> in-process detection engine (plagiarism + AI heuristics)
+                             -> LLM provider (Groq BYOK)
+                             -> Search provider (Tavily/SerpAPI BYOK)
+```
 
 ## API routes
 
@@ -74,54 +104,37 @@ Open `http://localhost:3000`, register an account (optional - anonymous scans us
 | GET | `/api/history` | Scan history for the current user |
 | GET | `/api/scans/[id]` | Full persisted report |
 
-## Deploying to Vercel
+## Configuration
 
-The app is a standard Next.js project and deploys as-is. Serverless hosts have
-a read-only filesystem, so two things must be handled:
+| Variable | Required | Purpose |
+|---|---|---|
+| `DATABASE_URL` | Yes | SQLite file path, e.g. `file:../db/custom.db` (relative paths resolve against `prisma/schema.prisma`) |
+| `API_KEY_SECRET` | Recommended | AES-256-GCM key for encrypting stored provider keys. Generate with `openssl rand -base64 32`. Falls back to a development value if unset — set a real one if you keep user data. |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Optional | Hosted SQLite (Turso) for serverless deployments; overrides `DATABASE_URL` when set. Apply the schema with `bun run db:turso`. |
+| `GOOGLE_CLIENT_ID/SECRET`, `GITHUB_CLIENT_ID/SECRET`, `CLOUDFLARE_*` | Optional | OAuth sign-in. Redirect callback for every provider: `<your-origin>/api/auth/oauth/<provider>/callback`. |
 
-**1. Database (required).** SQLite files do not persist on serverless hosts.
-Create a free Turso database and point the app at it:
+## Production build
 
 ```bash
-# one-time setup (from your machine)
-turso auth signup
+bun run build:standalone
+bun run start             # serves on port 3000
+```
+
+## Deploying to serverless (optional)
+
+The app is a standard Next.js project and deploys as-is (framework preset: Next.js, root directory: repository root). Serverless hosts have an ephemeral filesystem, so SQLite files do not persist — point the app at a hosted SQLite database instead:
+
+```bash
 turso db create veritasscan
 turso db tokens create veritasscan    # save this token
 
-# create the schema on the hosted database
+# apply the schema to the hosted database (idempotent)
 TURSO_DATABASE_URL=libsql://veritasscan-<your-org>.turso.io \
 TURSO_AUTH_TOKEN=<token> \
 bun run db:turso
 ```
 
-Then in Vercel (Project > Settings > Environment Variables) add:
-
-| Variable | Value |
-|---|---|
-| `TURSO_DATABASE_URL` | `libsql://veritasscan-<your-org>.turso.io` |
-| `TURSO_AUTH_TOKEN` | the token from `turso db tokens create` |
-| `API_KEY_SECRET` | `openssl rand -base64 32` (enables encrypted BYOK storage) |
-
-**2. Provider keys (BYOK).** The built-in fallback provider only exists in the
-development sandbox. On Vercel, LLM AI Review and the Web Plagiarism Scan
-require each user to save a Groq key and a Tavily/SerpAPI key in Settings
-(reports show a clear warning when they are missing).
-
-Deployment checklist:
-- Framework preset: Next.js (auto-detected).
-- Root Directory: empty (the repository root - NOT a subfolder).
-- Build command / install: defaults; `postinstall` runs `prisma generate`.
-- OAuth providers (optional): add the client id/secret env vars and register
-  `<your-deployment-url>/api/auth/oauth/<provider>/callback` as the redirect URL.
-
-## Self-hosting
-
-```bash
-bun install
-bun run db:push
-bun run build:standalone
-bun run start             # serves on port 3000
-```
+Then set `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, and `API_KEY_SECRET` as environment variables on your host. Remember that on serverless hosts the LLM review and web scan require BYOK keys (see above).
 
 ## Report schema (abridged)
 
@@ -149,6 +162,6 @@ Detection scores are probabilistic indicators, not proof. This tool is designed 
 
 ## Security notes
 
-- Provider keys are encrypted (AES-256-GCM) before storage; only masked values ever leave the server.
+- Provider keys are encrypted (AES-256-GCM) before storage; only masked values ever leave the server. Set a strong `API_KEY_SECRET` in production.
 - Uploads are processed in memory / temp files and never persisted as files.
 - The SQLite database and `upload/` directory are gitignored and must never be committed.

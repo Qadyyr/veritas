@@ -20,8 +20,9 @@ import type { VeritasReport } from "@/lib/veritas-types";
  */
 
 /**
- * The built-in fallback provider ships with the development sandbox runtime
- * only. On other hosts (e.g. Vercel) forensic stages require BYOK keys.
+ * The built-in fallback provider is only available in the original
+ * development environment. On other hosts (e.g. Vercel) the forensic
+ * stages require BYOK keys.
  */
 const BUILTIN_PROVIDER_AVAILABLE = !process.env.VERCEL;
 
@@ -289,7 +290,7 @@ function stripHtml(html: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// LLM AI review (BYOK Groq or builtin z-ai)
+// LLM AI review (BYOK Groq or built-in fallback provider)
 // ---------------------------------------------------------------------------
 
 const FORENSIC_PROMPT = `You are a forensic linguist and AI-content analyst working for a plagiarism/AI-detection service. Analyze the document given below and estimate the probability that it was generated, wholly or partially, by a large language model (LLM) such as ChatGPT, Claude, Gemini, or Llama.
@@ -420,7 +421,7 @@ export async function runLlmReview(
 }
 
 // ---------------------------------------------------------------------------
-// Web plagiarism scan (BYOK Tavily/SerpAPI or builtin z-ai search)
+// Web plagiarism scan (BYOK Tavily/SerpAPI or built-in fallback search)
 // ---------------------------------------------------------------------------
 
 const MAX_WEB_PAGES = 2;
@@ -558,7 +559,8 @@ export async function runWebScan(
           addPage(hit.title ?? hit.link, hit.link, pageText);
         }
       } else {
-        // Built-in fallback provider: web_search + page_reader (sandbox only).
+        // Built-in fallback provider: web_search + page_reader
+        // (original development environment only).
         if (!zai) {
           const ZAI = (await import("z-ai-web-dev-sdk")).default;
           zai = await ZAI.create();
